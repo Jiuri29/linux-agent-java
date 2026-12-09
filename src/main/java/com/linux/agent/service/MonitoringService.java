@@ -8,10 +8,6 @@ import com.linux.agent.monitor.OsCollectors;
 import com.linux.agent.repository.MonitorRepository;
 import com.linux.agent.security.Tokens;
 import com.linux.agent.web.AppException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -26,12 +22,8 @@ public class MonitoringService {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
 
-    private static final Logger log = LoggerFactory.getLogger(MonitoringService.class);
-
-    @Value("${ops-agent.monitor.enabled:true}")
-    private boolean scheduledCaptureEnabled;
-
-    private final OsCollectors collectors;    private final MonitorRepository repository;
+    private final OsCollectors collectors;
+    private final MonitorRepository repository;
     private final Tokens tokens;
     private final ObjectMapper mapper;
     private final AuditService audit;
@@ -78,21 +70,6 @@ public class MonitoringService {
         result.put("snapshot", document);
         result.put("alerts_fired", fired.size());
         return result;
-    }
-
-    @Scheduled(fixedDelayString = "${ops-agent.monitor.interval-ms:60000}",
-            initialDelayString = "${ops-agent.monitor.initial-delay-ms:15000}")
-    public void scheduledCapture() {
-        if (!scheduledCaptureEnabled) {
-            return;
-        }
-        try {
-            Map<String, Object> result = captureAndEvaluate();
-            log.debug("scheduled metrics capture finished, alerts_fired={}", result.get("alerts_fired"));
-        } catch (Exception e) {
-            // 采集失败不应中断后续调度
-            log.warn("scheduled metrics capture failed: {}", e.getMessage());
-        }
     }
 
     public Map<String, Object> latest() {
@@ -209,7 +186,8 @@ public class MonitoringService {
         return alerts.stream().filter(a -> status.equalsIgnoreCase(a.status)).toList();
     }
 
-    public MonitorRepository.Alert transition(String alertId, String action) {
+    // 告警状态的读改写与采集共用同一把锁，避免并发更新相互覆盖。
+    public synchronized MonitorRepository.Alert transition(String alertId, String action) {
         MonitorRepository.MonitorState state = repository.loadState();
         MonitorRepository.Alert target = state.alerts.stream()
                 .filter(a -> a.id.equals(alertId))
@@ -232,7 +210,7 @@ public class MonitoringService {
         return List.copyOf(repository.loadState().suppressions);
     }
 
-    public MonitorRepository.Suppression addSuppression(Map<String, Object> body) {
+    public synchronized MonitorRepository.Suppression addSuppression(Map<String, Object> body) {
         MonitorRepository.MonitorState state = repository.loadState();
         MonitorRepository.Suppression suppression = new MonitorRepository.Suppression();
         suppression.id = "sup-" + tokens.shortId();
